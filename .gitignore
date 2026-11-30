@@ -1,0 +1,15 @@
+backend/storage/
+*.log
+.DS_Store
+
+
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.env
+.env.*
+!.env.example
+storage/
+**/storage/
+.vercel/
