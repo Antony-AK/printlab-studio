@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { fabric } from 'fabric';
 import {
@@ -36,7 +36,6 @@ import {
 import api from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useCart } from '../contexts/CartContext';
-import { buildStarterTemplates } from '../utils/DesignTemplates';
 
 const FONTS = ['Space Grotesk', 'Inter', 'JetBrains Mono', 'Arial', 'Georgia'];
 const COLORS = ['#141416', '#F4F1EA', '#D97706', '#DC2626', '#2563EB', '#059669', '#FFFFFF'];
@@ -217,7 +216,6 @@ export default function DesignStudioPage() {
   const [saving, setSaving] = useState(false);
   const [leftTab, setLeftTab] = useState('elements');
   const [zoom, setZoom] = useState(1);
-  const [thumbs, setThumbs] = useState({});
 
   // Compute canvas pixel dimensions proportional to physical mm
   const maxStageW = 620;
@@ -230,7 +228,6 @@ export default function DesignStudioPage() {
     stageW = Math.round(maxStageH * ratio);
   }
   const safePadPx = 22; // Printable safe zone inset
-  const starterTemplates = useMemo(() => buildStarterTemplates(stageW, stageH), [stageW, stageH]);
 
   const isText = !!activeObj && TEXT_TYPES.includes(activeObj.type);
   const isShape = !!activeObj && (activeObj.type === 'rect' || activeObj.type === 'circle');
@@ -403,25 +400,6 @@ export default function DesignStudioPage() {
       }
     }).catch(() => {});
   }, [designId, pushHistory]);
-
-  // Render small previews of the starter templates when the Templates tab is open
-  useEffect(() => {
-    if (leftTab !== 'templates') return undefined;
-    let cancelled = false;
-    setThumbs({});
-    starterTemplates.forEach((tpl) => {
-      const sc = new fabric.StaticCanvas(null, { width: stageW, height: stageH });
-      sc.loadFromJSON(tpl.canvas_json, () => {
-        sc.renderAll();
-        if (!cancelled) {
-          const url = sc.toDataURL({ format: 'png', multiplier: 220 / Math.max(stageW, stageH) });
-          setThumbs((t) => ({ ...t, [tpl.id]: url }));
-        }
-        sc.dispose();
-      });
-    });
-    return () => { cancelled = true; };
-  }, [leftTab, starterTemplates, stageW, stageH]);
 
   // Auto-hide status toast
   useEffect(() => {
@@ -686,8 +664,6 @@ export default function DesignStudioPage() {
     historyRef.current.locked = true;
     fabricRef.current.loadFromJSON(tpl.canvas_json, () => {
       fabricRef.current.renderAll();
-      const bg = fabricRef.current.backgroundColor;
-      setBgColor(typeof bg === 'string' ? bg : '#FFFFFF');
       historyRef.current.locked = false;
       pushHistory();
     });
@@ -1053,58 +1029,28 @@ export default function DesignStudioPage() {
               )}
 
               {leftTab === 'templates' && (
-                <>
-                  {templates.length > 0 && (
-                    <PanelSection title="Product templates">
-                      <div className="space-y-2">
-                        {templates.map((tpl) => (
-                          <button
-                            key={tpl.id}
-                            onClick={() => applyTemplate(tpl)}
-                            className="w-full text-left p-3 rounded-xl border border-zinc-200 hover:border-amber-500 hover:bg-amber-50/40 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
-                          >
-                            <div className="text-sm font-medium text-zinc-900">{tpl.name}</div>
-                            {tpl.description && (
-                              <div className="text-xs text-zinc-500 mt-0.5">{tpl.description}</div>
-                            )}
-                          </button>
-                        ))}
-                      </div>
-                    </PanelSection>
-                  )}
-
-                  <PanelSection
-                    title="Starter designs"
-                    aside={<span className="text-xs text-zinc-400">{starterTemplates.length}</span>}
-                  >
-                    <div className="grid grid-cols-2 gap-2.5">
-                      {starterTemplates.map((tpl) => (
+                <PanelSection title="Product templates">
+                  {templates.length > 0 ? (
+                    <div className="space-y-2">
+                      {templates.map((tpl) => (
                         <button
                           key={tpl.id}
                           onClick={() => applyTemplate(tpl)}
-                          title={tpl.description}
-                          className="text-left rounded-xl border border-zinc-200 hover:border-amber-500 overflow-hidden transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                          className="w-full text-left p-3 rounded-xl border border-zinc-200 hover:border-amber-500 hover:bg-amber-50/40 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
                         >
-                          <div className="aspect-square bg-zinc-100 grid place-items-center p-1.5">
-                            {thumbs[tpl.id] ? (
-                              <img
-                                src={thumbs[tpl.id]}
-                                alt={`${tpl.name} preview`}
-                                className="max-w-full max-h-full shadow-sm"
-                              />
-                            ) : (
-                              <div className="w-5 h-5 rounded-full border-2 border-zinc-300 border-t-transparent animate-spin" />
-                            )}
-                          </div>
-                          <div className="px-2.5 py-2 text-xs font-medium text-zinc-900">{tpl.name}</div>
+                          <div className="text-sm font-medium text-zinc-900">{tpl.name}</div>
+                          {tpl.description && (
+                            <div className="text-xs text-zinc-500 mt-0.5">{tpl.description}</div>
+                          )}
                         </button>
                       ))}
                     </div>
-                    <p className="text-xs text-zinc-500 mt-3">
-                      A template replaces what is on the canvas. Undo brings your work back.
+                  ) : (
+                    <p className="text-sm text-zinc-500">
+                      This product has no templates yet. Start from the blank canvas or upload your own artwork.
                     </p>
-                  </PanelSection>
-                </>
+                  )}
+                </PanelSection>
               )}
 
               {leftTab === 'layers' && (
