@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { fabric } from 'fabric';
 import {
@@ -36,6 +36,7 @@ import {
 import api from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useCart } from '../contexts/CartContext';
+import { buildStarterTemplates } from '../utils/DesignTemplates';
 
 const FONTS = ['Space Grotesk', 'Inter', 'JetBrains Mono', 'Arial', 'Georgia'];
 const COLORS = ['#141416', '#F4F1EA', '#D97706', '#DC2626', '#2563EB', '#059669', '#FFFFFF'];
@@ -149,6 +150,136 @@ function Swatches({ colors, value, onPick }) {
           ].join(' ')}
         />
       ))}
+    </div>
+  );
+}
+
+/**
+ * Fabric 5 expects inline text styles to be an object shaped as:
+ * { [lineIndex]: { [charIndex]: { fill, fontWeight, ... } } }.
+ * Product templates can contain incomplete or incompatible style data.
+ * Normalize a cloned JSON payload before passing it to Fabric so the
+ * template can still be loaded and edited without mutating the API response.
+ */
+function normalizeFabricObject(object) {
+  if (!object || typeof object !== 'object' || Array.isArray(object)) {
+    return object;
+  }
+
+  // Fabric groups store their children in `objects`.
+  if (Array.isArray(object.objects)) {
+    object.objects = object.objects
+      .filter((child) => child && typeof child === 'object')
+      .map((child) => normalizeFabricObject(child));
+  }
+
+  const type = String(object.type || '').toLowerCase();
+  if (TEXT_TYPES.includes(type)) {
+    const styles = object.styles;
+
+    // Fabric 5's runtime text styles are a nested line/character map.
+    if (!styles || typeof styles !== 'object' || Array.isArray(styles)) {
+      object.styles = {};
+    } else {
+      const normalizedStyles = {};
+
+      Object.entries(styles).forEach(([lineIndex, lineStyles]) => {
+        if (!lineStyles || typeof lineStyles !== 'object' || Array.isArray(lineStyles)) {
+          return;
+        }
+
+        const normalizedLine = {};
+        Object.entries(lineStyles).forEach(([charIndex, style]) => {
+          if (style && typeof style === 'object' && !Array.isArray(style)) {
+            normalizedLine[charIndex] = style;
+          }
+        });
+
+        if (Object.keys(normalizedLine).length > 0) {
+          normalizedStyles[lineIndex] = normalizedLine;
+        }
+      });
+
+      object.styles = normalizedStyles;
+    }
+  }
+
+  return object;
+}
+
+function normalizeFabricCanvas(canvasJson) {
+  let data = canvasJson;
+
+  if (typeof data === 'string') {
+    data = JSON.parse(data);
+  }
+
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('Template canvas data is missing or invalid.');
+  }
+
+  // Clone first: never mutate the template object returned by the API.
+  data = JSON.parse(JSON.stringify(data));
+
+  if (!Array.isArray(data.objects)) {
+    throw new Error('Template canvas does not contain a valid objects array.');
+  }
+
+  data.objects = data.objects
+    .filter((object) => object && typeof object === 'object')
+    .map((object) => normalizeFabricObject(object));
+
+  return data;
+}
+
+
+/**
+ * Small, read-only Fabric preview for the template picker.
+ * It renders the actual template JSON rather than a hand-made placeholder.
+ */
+function TemplatePreview({ template, width, height }) {
+  const previewElRef = useRef(null);
+
+  useEffect(() => {
+    const element = previewElRef.current;
+    if (!element || !template?.canvas_json) return undefined;
+
+    const previewWidth = 100;
+    const previewHeight = 112;
+    const preview = new fabric.StaticCanvas(element, {
+      width: previewWidth,
+      height: previewHeight,
+      selection: false,
+      renderOnAddRemove: false,
+      enableRetinaScaling: false
+    });
+
+    try {
+      const safeJson = normalizeFabricCanvas(template.canvas_json);
+      const sourceWidth = Number(safeJson.width) || width || 620;
+      const sourceHeight = Number(safeJson.height) || height || 440;
+      const scale = Math.min(
+        (previewWidth - 12) / sourceWidth,
+        (previewHeight - 12) / sourceHeight
+      );
+
+      preview.setZoom(scale);
+      preview.loadFromJSON(safeJson, () => {
+        preview.renderAll();
+      });
+    } catch (error) {
+      console.warn('Template preview could not be rendered:', error);
+      preview.setBackgroundColor('#F4F4F5', preview.renderAll.bind(preview));
+    }
+
+    return () => {
+      preview.dispose();
+    };
+  }, [template?.id, template?.canvas_json, width, height]);
+
+  return (
+    <div className="w-full h-28 rounded-lg bg-zinc-100 border border-zinc-200 overflow-hidden flex items-center justify-center">
+      <canvas ref={previewElRef} />
     </div>
   );
 }
@@ -390,13 +521,25 @@ export default function DesignStudioPage() {
         setSelectedOptionIds(d.config_json.selectedOptionIds);
       }
       const latestVer = (d.design_versions || []).sort((a, b) => b.version_number - a.version_number)[0];
-      if (latestVer?.canvas_json?.objects) {
-        historyRef.current.locked = true;
-        fabricRef.current.loadFromJSON(latestVer.canvas_json, () => {
-          fabricRef.current.renderAll();
+      if (latestVer?.canvas_json) {
+        try {
+          const safeCanvasJson = normalizeFabricCanvas(latestVer.canvas_json);
+          historyRef.current.locked = true;
+          fabricRef.current.loadFromJSON(safeCanvasJson, () => {
+            const canvas = fabricRef.current;
+            if (!canvas) return;
+            canvas.renderAll();
+            historyRef.current.locked = false;
+            historyRef.current.stack = [];
+            historyRef.current.index = -1;
+            pushHistory();
+            setLayers(canvas.getObjects().filter((o) => !o.isGuide));
+          });
+        } catch (error) {
           historyRef.current.locked = false;
-          pushHistory();
-        });
+          console.error('Saved design loading failed:', error);
+          setStatusMsg('Could not load this saved design');
+        }
       }
     }).catch(() => {});
   }, [designId, pushHistory]);
@@ -660,13 +803,44 @@ export default function DesignStudioPage() {
   };
 
   const applyTemplate = (tpl) => {
-    if (!tpl?.canvas_json || !fabricRef.current) return;
-    historyRef.current.locked = true;
-    fabricRef.current.loadFromJSON(tpl.canvas_json, () => {
-      fabricRef.current.renderAll();
+    const canvas = fabricRef.current;
+    if (!tpl?.canvas_json || !canvas) return;
+
+    try {
+      const safeCanvasJson = normalizeFabricCanvas(tpl.canvas_json);
+      historyRef.current.locked = true;
+
+      canvas.loadFromJSON(safeCanvasJson, () => {
+        const currentCanvas = fabricRef.current;
+        if (!currentCanvas) {
+          historyRef.current.locked = false;
+          return;
+        }
+
+        currentCanvas.renderAll();
+        historyRef.current.locked = false;
+        historyRef.current.stack = [];
+        historyRef.current.index = -1;
+
+        // Keep the editor controls in sync with the applied template.
+        if (typeof safeCanvasJson.background === 'string') {
+          setBgColor(safeCanvasJson.background);
+        }
+        if (tpl.name) {
+          setDesignName(tpl.name);
+        }
+
+        pushHistory();
+        setLayers(currentCanvas.getObjects().filter((o) => !o.isGuide));
+        setActiveObj(null);
+        setObjOpacity(1);
+        // setStatusMsg(`${tpl.name || 'Template'} loaded successfully`);
+      });
+    } catch (error) {
       historyRef.current.locked = false;
-      pushHistory();
-    });
+      console.error('Template loading failed:', error);
+      setStatusMsg('Could not load this template');
+    }
   };
 
   const handleSaveDesign = async () => {
@@ -832,6 +1006,8 @@ export default function DesignStudioPage() {
     return acc;
   }, {});
   const templates = selectedProduct?.design_templates || [];
+  // Built-in templates are generated for the current canvas dimensions.
+  const starterTemplates = useMemo(() => buildStarterTemplates(stageW, stageH), [stageW, stageH]);
 
   const railTabs = [
     { id: 'elements', label: 'Add', icon: Plus },
@@ -1029,28 +1205,79 @@ export default function DesignStudioPage() {
               )}
 
               {leftTab === 'templates' && (
-                <PanelSection title="Product templates">
-                  {templates.length > 0 ? (
-                    <div className="space-y-2">
-                      {templates.map((tpl) => (
+                <>
+                  <PanelSection
+                    title="Ready-made templates"
+                    aside={<span className="text-[10px] text-zinc-400">{starterTemplates.length} included</span>}
+                  >
+                    <p className="text-xs text-zinc-500 mb-3">
+                      Choose a starter layout, then edit every text and shape on the canvas.
+                    </p>
+                    <div className="grid grid-cols-2 gap-3">
+                      {starterTemplates.map((tpl) => (
                         <button
                           key={tpl.id}
+                          type="button"
                           onClick={() => applyTemplate(tpl)}
-                          className="w-full text-left p-3 rounded-xl border border-zinc-200 hover:border-amber-500 hover:bg-amber-50/40 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                          title={`Use ${tpl.name}`}
+                          className="group min-w-0 text-left p-2 rounded-xl border border-zinc-200 bg-white hover:border-amber-500 hover:bg-amber-50/40 hover:shadow-sm transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
                         >
-                          <div className="text-sm font-medium text-zinc-900">{tpl.name}</div>
+                          <div className="pointer-events-none">
+                            <TemplatePreview template={tpl} width={stageW} height={stageH} />
+                          </div>
+                          <div className="mt-2 flex items-start justify-between gap-1">
+                            <span className="text-xs leading-4 font-semibold text-zinc-900 group-hover:text-amber-800">
+                              {tpl.name}
+                            </span>
+                            <span className="shrink-0 text-[9px] uppercase tracking-wide text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded">
+                              Starter
+                            </span>
+                          </div>
                           {tpl.description && (
-                            <div className="text-xs text-zinc-500 mt-0.5">{tpl.description}</div>
+                            <div className="text-[10px] leading-4 text-zinc-500 mt-1 line-clamp-2">
+                              {tpl.description}
+                            </div>
                           )}
                         </button>
                       ))}
                     </div>
-                  ) : (
-                    <p className="text-sm text-zinc-500">
-                      This product has no templates yet. Start from the blank canvas or upload your own artwork.
-                    </p>
-                  )}
-                </PanelSection>
+                  </PanelSection>
+
+                  <PanelSection
+                    title="Product templates"
+                    aside={<span className="text-[10px] text-zinc-400">{templates.length} available</span>}
+                  >
+                    {templates.length > 0 ? (
+                      <div className="grid grid-cols-2 gap-3">
+                        {templates.map((tpl) => (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            onClick={() => applyTemplate(tpl)}
+                            title={`Use ${tpl.name}`}
+                            className="group min-w-0 text-left p-2 rounded-xl border border-zinc-200 bg-white hover:border-amber-500 hover:bg-amber-50/40 hover:shadow-sm transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                          >
+                            <div className="pointer-events-none">
+                              <TemplatePreview template={tpl} width={stageW} height={stageH} />
+                            </div>
+                            <div className="mt-2 text-xs leading-4 font-semibold text-zinc-900 group-hover:text-amber-800">
+                              {tpl.name}
+                            </div>
+                            {tpl.description && (
+                              <div className="text-[10px] leading-4 text-zinc-500 mt-1 line-clamp-2">
+                                {tpl.description}
+                              </div>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-sm text-zinc-500">
+                        No product-specific templates are available for this product yet.
+                      </p>
+                    )}
+                  </PanelSection>
+                </>
               )}
 
               {leftTab === 'layers' && (
